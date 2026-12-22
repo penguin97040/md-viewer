@@ -70,7 +70,8 @@ mod tests {
         assert_eq!(s.slug("mine"), "mine-1");
     }
 
-    /// Repeats must not rescan from 1.
+    /// Repeats must not rescan from 1. Rescanning would take many minutes here, so the limit is
+    /// loose enough for a busy test machine: this took over two seconds on one.
     #[test]
     fn many_repeats_stay_fast() {
         let mut s = Slugger::new();
@@ -80,6 +81,6 @@ mod tests {
             last = s.slug("Same text");
         }
         assert_eq!(last, "same-text-199999");
-        assert!(t.elapsed().as_secs() < 2, "{:?}", t.elapsed());
+        assert!(t.elapsed().as_secs() < 30, "{:?}", t.elapsed());
     }
 }
