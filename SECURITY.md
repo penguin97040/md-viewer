@@ -62,16 +62,25 @@ untrusted:
   already exists beside the document is followed by the file system, so one
   pointing at a share would still connect.
 - **SVG images** can't reach outside their file: links and embedded images
-  resolve to nothing and DTDs are refused. Files whose references would
-  expand into more than a million elements or 1,024 levels are refused. That
-  check doesn't yet cover every way an SVG can multiply itself (see Crashes
-  below).
+  resolve to nothing and DTDs are refused. They are drawn by a helper, a
+  second copy of the app that only turns SVG into pixels, because a crafted
+  file of a few hundred bytes can use up memory or crash whatever draws it.
+  If that happens, only the helper ends and the picture isn't shown. There are
+  at most two helpers. Each may hold 1 GB, and is killed if a picture takes
+  more than 5 seconds. A document that has cost six helpers in the last two
+  minutes has its SVG images refused until the first of those losses is older
+  than that; reloading it then brings them back. The app checks
+  the size of everything a helper sends back. A helper opens no files, shows
+  no windows and makes no connections, but it isn't a sandbox: it runs with
+  the same rights as the app. If no helper can be started, SVG images aren't
+  shown.
 - **Limits.** Files over 256 MB aren't opened. Code with a line over 8 KB
   isn't highlighted, and highlighting stops after about a second for each
   section of a document, so a crafted code block can't hang the app. Decoded
   images are capped at 400 MB each and 1 GB in all, and saving as PDF holds at
   most 512 MB of image data. Diagrams and maths have time limits (5 s and
-  2 s), and each document has its own allowance of renders that overrun.
+  2 s), and each document has its own allowance of renders that overrun. SVG
+  images have the limits described above.
 - **One document can't take the others down.** If layout, drawing, input or
   search for a document fails with a panic, only that tab fails and shows
   "This file could not be shown. Other tabs are not affected."
@@ -85,6 +94,8 @@ untrusted:
   this. The channel only carries paths to open.
 - **No test switches.** The environment switches used for testing exist only
   in builds made with the non-default `dev-harness` feature, not in releases.
+  The one special argument in releases, `--svg-helper/`, makes the program a
+  drawing helper that reads standard input and does nothing else.
 
 ## What isn't covered
 
@@ -93,18 +104,18 @@ untrusted:
   app's own interface code (the window, tabs and settings, as opposed to a
   document) also closes the app. It shows a message box on Windows and a line
   on standard error elsewhere, naming only the code location; nothing is saved
-  or sent. One known gap: a crafted SVG image can still unfold into enough
-  shapes to use up memory, through markers for example, or refer to itself in
-  a loop that overflows the stack. Either closes the app; nothing is read,
-  written or sent.
+  or sent. A crafted SVG image can still crash the helper that draws it, which
+  your system may record as a crash of MD Viewer although the app carries on.
+  The helper asks Windows not to show a dialog for that.
 - **Slow files.** Some crafted files can still take a while to open, for
   example a single paragraph of hundreds of thousands of `*` and `_` markers.
   They slow the app down but can't do harm. A large crafted file can also
-  pause the app briefly as you scroll. A diagram or SVG render that overruns
-  its limit keeps using a CPU core until it ends, because a thread can't be
-  stopped. Until its renders end, a crafted document can delay diagrams in
-  other open documents and stop their SVG images loading; reloading a document
-  brings its images back.
+  pause the app briefly as you scroll. A diagram that overruns its limit keeps
+  using a CPU core until it ends, because a thread can't be stopped. Until its
+  renders end, a crafted document can delay diagrams in other open documents.
+  SVG images that overrun are stopped, but all documents share the two
+  helpers. They take turns, so a document full of slow pictures delays each
+  image in another by a picture or two, not by all of them.
 - **Fonts.** Maths drawing and PDF output may read a font file already on your
   computer for characters outside the built-in fonts. Nothing in a document
   chooses which file is read.

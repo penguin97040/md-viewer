@@ -6,6 +6,9 @@
 //! budget, so a document full of slow diagrams can't use up the threads other documents need, and
 //! its own diagrams keep being tried while there is room. At the cap, a render is refused with
 //! `ContentError::Busy` straight away rather than queueing behind something that might never end.
+//!
+//! This is for maths and diagrams. A document's own SVG images are drawn in a process that can be
+//! stopped (see `pool`).
 
 use std::cell::Cell;
 use std::collections::HashMap;
@@ -91,6 +94,10 @@ pub fn render_owner() -> u64 {
     OWNER.with(|o| o.get())
 }
 
+pub(crate) fn panic_text(p: Box<dyn std::any::Any + Send>) -> String {
+    p.downcast_ref::<&str>().map(|s| s.to_string()).or_else(|| p.downcast_ref::<String>().cloned()).unwrap_or_else(|| "panic".into())
+}
+
 pub(crate) fn run<T: Send + 'static>(
     gate: &'static Gate,
     budget: Duration,
@@ -105,10 +112,7 @@ pub(crate) fn run<T: Send + 'static>(
     let state = Arc::new(AtomicU8::new(0));
     let flag = state.clone();
     let spawned = std::thread::Builder::new().name("mdv-content".into()).stack_size(limits::WORKER_STACK).spawn(move || {
-        let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(job)).unwrap_or_else(|p| {
-            let m = p.downcast_ref::<&str>().map(|s| s.to_string()).or_else(|| p.downcast_ref::<String>().cloned()).unwrap_or_else(|| "panic".into());
-            Err(ContentError::Panic(m))
-        });
+        let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(job)).unwrap_or_else(|p| Err(ContentError::Panic(panic_text(p))));
         if flag.swap(1, Ordering::SeqCst) == 2 {
             gate.clear_stuck(owner);
         }

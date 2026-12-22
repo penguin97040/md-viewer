@@ -46,6 +46,17 @@ impl DesktopRect {
     }
 }
 
+/// Asks Windows not to show a dialog if this process crashes, or if a file or disk it needs is missing.
+/// For a process whose crashes are expected and handled by another. Does nothing on other systems.
+pub fn no_crash_dialogs() {
+    #[cfg(windows)]
+    // SAFETY: it takes flags by value and only sets this process's error mode.
+    unsafe {
+        use windows::Win32::System::Diagnostics::Debug::{SetErrorMode, SEM_FAILCRITICALERRORS, SEM_NOGPFAULTERRORBOX, SEM_NOOPENFILEERRORBOX};
+        SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX | SEM_NOOPENFILEERRORBOX);
+    }
+}
+
 /// Tells the reader the app has hit a fatal error and has to close. Called from a panic hook, so it
 /// allocates little and blocks until dismissed. Elsewhere than Windows the report on standard error
 /// is what there is: a GUI toolkit can't safely be used here.

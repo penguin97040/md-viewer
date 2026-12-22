@@ -6,7 +6,8 @@
 
 use std::time::{Duration, Instant};
 
-use mdv_content::{new_render_owner, render_math, render_mermaid, render_svg_image, set_render_owner, ContentError, DiagramOptions, MathOptions};
+use mdv_content::{new_render_owner, render_math, render_mermaid, set_render_owner, ContentError, DiagramOptions, MathOptions};
+use mdv_content::{pool::Helpers, worker};
 
 fn hwm_mb() -> u64 {
     std::fs::read_to_string("/proc/self/status").ok().and_then(|s| s.lines().find(|l| l.starts_with("VmHWM:")).and_then(|l| l.split_whitespace().nth(1)?.parse::<u64>().ok())).unwrap_or(0) / 1024
@@ -110,14 +111,15 @@ fn hostile_svg_images() {
         ("not xml", "<svg <<<>>>".to_string()),
         ("not utf-8", "<svg \u{0}\u{1}".to_string()),
     ];
+    let helpers = Helpers::new(env!("CARGO_BIN_EXE_svg-helper-for-tests"), worker::FLAG);
     for (name, doc) in &cases {
-        let r = run(name, || render_svg_image(doc.as_bytes()));
+        let r = run(name, || helpers.draw(doc.as_bytes()));
         if let Ok(img) = &r {
             assert_eq!(img.image.pixels.len(), img.image.width as usize * img.image.height as usize * 4, "{name}");
         }
     }
     set_render_owner(new_render_owner());
-    assert!(render_svg_image(svg(rect).as_bytes()).is_ok(), "later images still draw");
+    assert!(helpers.draw(svg(rect).as_bytes()).is_ok(), "later images still draw");
     assert!(hwm_mb() < 10_000, "peak {} MB", hwm_mb());
 }
 

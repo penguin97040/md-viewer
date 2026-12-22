@@ -20,6 +20,10 @@ use gpui::{px, size, App, Bounds};
 use gpui_platform::application;
 use mdv_platform::single_instance::{self, Launch};
 
+/// Bounds the memory of a drawing helper. In the app itself it does nothing.
+#[global_allocator]
+static ALLOCATOR: mdv_content::alloc::Limited = mdv_content::alloc::Limited;
+
 /// The path in a `file:` URL, which is how macOS hands over a document opened from the Finder.
 /// Other schemes, and files on another host, are refused.
 fn file_url_path(url: &str) -> Option<PathBuf> {
@@ -49,6 +53,10 @@ fn file_url_path(url: &str) -> Option<PathBuf> {
 }
 
 fn main() {
+    // Before anything else: this may be a copy started to draw SVG images, which must not become an app.
+    if mdv_content::worker::start_up() {
+        return;
+    }
     mdv_reader::ui::crash::install_hook(mdv_platform::show_fatal_error);
     timing::log("main_entered");
     let (w, h) = harness::window_size();
@@ -122,6 +130,13 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `tests/drawing_helper.rs` shows that `main` makes this call, and what the other answer does.
+    #[test]
+    fn an_ordinary_start_is_not_a_helper_and_draws_svg_images_in_one() {
+        assert!(!mdv_content::worker::start_up());
+        assert!(mdv_content::pool::uses_helpers());
+    }
 
     #[test]
     fn file_urls() {

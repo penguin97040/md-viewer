@@ -9,7 +9,7 @@ MD Viewer is a Rust workspace. The result is one executable. Rust is pinned by
 | --- | --- |
 | `crates/app` | The binary: windows, tabs, chrome, settings, printing. Depends on the others. |
 | `crates/reader` | Markdown parsing, the document model, layout and the reading view. |
-| `crates/content` | Maths and diagrams as SVG (RaTeX, merman), with no GPUI types. |
+| `crates/content` | Maths and diagrams as SVG (RaTeX, merman), and drawing SVG images in a helper process, with no GPUI types. |
 | `crates/platform` | Tab-movement and native-window logic that doesn't need GPUI. |
 | `crates/print` | The paginated light-theme PDF. |
 | `crates/theme` | Colour tokens, generated from `design/tokens.json`. |
@@ -48,6 +48,38 @@ DISPLAY=:201 openbox &
 env -u WAYLAND_DISPLAY DISPLAY=:201 VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.json \
   target/release/md-viewer file.md
 ```
+
+## The SVG helper process
+
+SVG images in documents aren't drawn in the app's own process. A small hostile file can run out of
+memory, overflow the stack or panic while unwinding, and in Rust each of those ends the process. The app
+starts copies of itself with the single argument `--svg-helper/` and sends each picture to one over a
+pipe. (Every other argument is a file to open, and a name with a slash at the end can't be a file.)
+The code is in `crates/content/src`: `worker.rs` is the helper, `pool.rs` the app's side, `wire.rs` what
+they say to each other and `alloc.rs` the memory limit.
+
+- `mdv_content::worker::start_up()` has to be the first call in `main`. It runs the helper if this is
+  one, and otherwise turns helpers on. A program that doesn't call it draws no SVG images.
+- The binary has to declare `mdv_content::alloc::Limited` as its global allocator. It counts nothing
+  in the app. In a helper it ends the process before more than 1 GB is held. A helper refuses to start
+  without it.
+- The numbers are in `mdv_content::limits`: two helpers, 1 GB each, 5 seconds for a picture, ended
+  after 10 seconds with nothing to do, and six lost helpers for one document in two minutes. A helper
+  also ends when its standard input closes, as it does however the app ends, or by itself after
+  8 seconds on one picture.
+- Documents take turns (`turns.rs`), both for helpers and for the reader's image threads.
+- A helper turns off Windows' crash dialogs for itself, and never installs the app's own crash message.
+- On Linux the helper is started from `/proc/self/exe`, so it's the same program even after an update
+  has replaced the file. Elsewhere it's whatever is at the app's path. If that can't be a helper,
+  SVG images aren't shown until the app is restarted.
+- Diagrams and maths are still drawn in the app, on threads.
+
+`cargo test -p mdv-content --test svg_helper` runs hostile and ordinary files through a test-only
+program, `svg-helper-for-tests`, and `cargo test -p md-viewer --test drawing_helper` through the app
+itself, including Save as PDF. Releases are built with `-p md-viewer`, which doesn't build the test
+program, and `default-members` in the root `Cargo.toml` keeps it out of a plain `cargo build` or
+`cargo run`. That also means `cargo test` needs `--workspace` to test everything. Tests in other crates that draw an SVG image call
+`mdv_content::pool::draw_unprotected_for_tests()`, which the app must never do.
 
 ## Windows
 

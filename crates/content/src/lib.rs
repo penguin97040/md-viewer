@@ -7,21 +7,29 @@
 //! * [`rasterise`] turns either asset into RGBA pixels with resvg, using only fonts embedded in
 //!   this crate (never system fonts), so output is identical on every machine.
 //!
-//! Every entry point returns an error instead of panicking, runs on a worker thread with a time
-//! budget, and leaves later calls working.
+//! * [`render_svg_image`] draws a document's own SVG file, which can do anything to the process that
+//!   draws it, so another one does (see [`worker`]).
+//!
+//! Every entry point returns an error instead of panicking, runs with a time budget, and leaves later
+//! calls working.
 
 use std::fmt;
 use std::sync::Arc;
 
+pub mod alloc;
 mod guard;
 mod math;
 mod merman_backend;
 mod mermaid;
+pub mod pool;
 mod raster;
 pub mod svgcheck;
+pub mod turns;
+mod wire;
+pub mod worker;
 
 pub use guard::{new_render_owner, render_owner, set_render_owner};
-pub use raster::{boost_light_on_dark, rasterise, render_svg_image, RgbaImage, SvgImage};
+pub use raster::{boost_light_on_dark, rasterise, render_svg_image, render_svg_image_unprotected, RgbaImage, SvgImage};
 
 /// Colour scheme of a rendered asset. `Print` is the light scheme with pure-black text and no
 /// background, as v0.2 printed diagrams.
@@ -154,8 +162,27 @@ pub mod limits {
     pub const MAX_SVG_IMAGE_PIXELS: f32 = 24_000_000.0;
     pub const MATH_BUDGET: Duration = Duration::from_millis(2_000);
     pub const MERMAID_BUDGET: Duration = Duration::from_millis(5_000);
-    /// Threads rendering diagrams and SVG images at once, across all documents, including any
-    /// still running after their budget expired. They can't be stopped from outside.
+    /// Time for one SVG image, from when a helper starts on it.
+    pub const SVG_IMAGE_BUDGET: Duration = Duration::from_millis(5_000);
+    /// Processes drawing SVG images at once, across all documents.
+    pub const MAX_SVG_HELPERS: usize = 2;
+    /// Memory one of them may hold before it ends itself.
+    pub const SVG_HELPER_BYTES: usize = 1 << 30;
+    /// Time a helper gives one picture before ending itself. The app ends it sooner, if it's there.
+    pub const SVG_HELPER_DEADLINE: Duration = Duration::from_secs(8);
+    /// Time for a helper to start. Usually milliseconds, but a virus scanner can hold up the first one.
+    pub const SVG_HELPER_START: Duration = Duration::from_secs(20);
+    /// Helpers in a row that may fail to start before no more are tried.
+    pub const MAX_FAILED_STARTS: usize = 3;
+    /// How long a helper with nothing to do is kept.
+    pub const SVG_HELPER_IDLE: Duration = Duration::from_secs(10);
+    /// Helpers one document can cost within `LOSS_WINDOW`, by overrunning or by ending them. Past that
+    /// its SVG images are refused until the first of those losses is older. That leaves a hostile
+    /// document an eighth of the helpers' time, and a document being mended soon has its pictures back.
+    pub const MAX_LOST_HELPERS_PER_DOCUMENT: usize = 6;
+    pub const LOSS_WINDOW: Duration = Duration::from_secs(120);
+    /// Threads rendering diagrams at once, across all documents, including any still running after
+    /// their budget expired. They can't be stopped from outside.
     pub const MAX_DIAGRAM_THREADS: usize = 16;
     /// The same for maths, which is quick and has a smaller budget.
     pub const MAX_MATH_THREADS: usize = 8;

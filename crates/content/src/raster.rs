@@ -228,33 +228,52 @@ impl Demand {
 /// Draws an SVG image the way a browser's `<img>` does: no script, no links, nothing outside the
 /// file. Unknown elements are ignored, so files from drawing tools still work, which is why this
 /// doesn't use the allow-list in `svgcheck`; that guards what this crate hands to the PDF writer.
-/// Runs on a worker thread with a time budget, because drawing time is the document's choice.
+/// Drawn by another process (see `worker`), because what a file does to the one that draws it is the
+/// document's choice. Waits for one to be free, then for at most `limits::SVG_IMAGE_BUDGET`.
 pub fn render_svg_image(svg: &[u8]) -> Result<SvgImage, ContentError> {
-    const SVG_SCALE: f32 = 2.0;
-    let bad = |m: &str| Err(ContentError::Unsafe(m.to_string()));
+    check_length(svg)?;
+    crate::pool::draw(svg)
+}
+
+/// The same inside this process, on a thread that is left behind if it overruns. A hostile file can
+/// end the process, so this is only for tests, and for comparing the two.
+#[doc(hidden)]
+pub fn render_svg_image_unprotected(svg: &[u8]) -> Result<SvgImage, ContentError> {
+    check_length(svg)?;
+    let svg = svg.to_vec();
+    crate::guard::run(&crate::guard::MERMAID, limits::SVG_IMAGE_BUDGET, move || draw_svg_image(&svg))
+}
+
+fn check_length(svg: &[u8]) -> Result<(), ContentError> {
     if svg.len() > limits::MAX_SVG_IMAGE_BYTES {
         return Err(ContentError::TooLarge(format!("SVG is {} bytes", svg.len())));
     }
+    Ok(())
+}
+
+/// What a helper does with a request. The checks refuse early what is known to go badly; they don't
+/// catch everything.
+pub(crate) fn draw_svg_image(svg: &[u8]) -> Result<SvgImage, ContentError> {
+    const SVG_SCALE: f32 = 2.0;
+    let bad = |m: &str| Err(ContentError::Unsafe(m.to_string()));
     let Ok(text) = std::str::from_utf8(svg) else { return bad("not UTF-8") };
     let lower = text.to_ascii_lowercase();
     if lower.contains("<!doctype") || lower.contains("<!entity") {
         return bad("DTD or entity declaration");
     }
-    let text = text.to_string();
-    crate::guard::run(&crate::guard::MERMAID, limits::MERMAID_BUDGET, move || {
-        check_references(&text)?;
-        let tree = usvg::Tree::from_str(&text, &usvg_options()).map_err(|e| ContentError::Raster(e.to_string()))?;
-        let (w, h) = (tree.size().width(), tree.size().height());
-        if w > limits::MAX_RASTER_PX as f32 || h > limits::MAX_RASTER_PX as f32 {
-            return Err(ContentError::TooLarge(format!("SVG is {w:.0} x {h:.0} px")));
-        }
-        let mut demand = Demand::default();
-        let too_big = || ContentError::TooLarge("SVG asks for too much memory to draw".into());
-        demand.group(tree.root(), 0, usvg::Transform::default()).map_err(|()| too_big())?;
-        let scale = demand.scale(SVG_SCALE, w, h).ok_or_else(too_big)?;
-        let image = draw(&tree, scale)?;
-        Ok(SvgImage { width_px: w, height_px: h, image })
-    })
+    drop(lower);
+    check_references(text)?;
+    let tree = usvg::Tree::from_str(text, &usvg_options()).map_err(|e| ContentError::Raster(e.to_string()))?;
+    let (w, h) = (tree.size().width(), tree.size().height());
+    if w > limits::MAX_RASTER_PX as f32 || h > limits::MAX_RASTER_PX as f32 {
+        return Err(ContentError::TooLarge(format!("SVG is {w:.0} x {h:.0} px")));
+    }
+    let mut demand = Demand::default();
+    let too_big = || ContentError::TooLarge("SVG asks for too much memory to draw".into());
+    demand.group(tree.root(), 0, usvg::Transform::default()).map_err(|()| too_big())?;
+    let scale = demand.scale(SVG_SCALE, w, h).ok_or_else(too_big)?;
+    let image = draw(&tree, scale)?;
+    Ok(SvgImage { width_px: w, height_px: h, image })
 }
 
 /// Rasterise an asset at `scale` (device pixels per logical pixel).
