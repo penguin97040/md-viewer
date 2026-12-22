@@ -84,12 +84,20 @@ pub fn start(paths: &[PathBuf]) -> io::Result<Launch> {
         });
         match rx.recv_timeout(ATTEMPT_LIMIT) {
             Ok(Ok(())) => return Ok(Launch::HandedOff),
+            Ok(Err(e)) if is_final(&e) => return Err(e),
             Ok(Err(e)) => last_error = Some(e),
             Err(_) => last_error = Some(io::Error::new(io::ErrorKind::TimedOut, "the owner did not answer")),
         }
         std::thread::sleep(Duration::from_millis(30));
     }
     Err(last_error.unwrap_or_else(|| io::Error::new(io::ErrorKind::TimedOut, "no owner answered")))
+}
+
+/// Whether trying again is pointless. A refusal will not change: the endpoint belongs to another user,
+/// or to an owner running as administrator, which a normal launch cannot reach. Anything else may be
+/// an owner that is starting up or on its way out.
+fn is_final(error: &io::Error) -> bool {
+    error.kind() == io::ErrorKind::PermissionDenied
 }
 
 fn hand_off(body: &[u8]) -> io::Result<()> {
@@ -298,6 +306,19 @@ mod tests {
         assert_eq!(validate_path(&dir), Err("not a regular file"));
         assert_eq!(validate_path(&dir.join("missing.md")), Err("cannot be read"));
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn only_a_refusal_ends_the_retries() {
+        use io::ErrorKind::*;
+        assert!(is_final(&io::Error::new(PermissionDenied, "another user's pipe")));
+        for kind in [NotFound, ConnectionRefused, BrokenPipe, UnexpectedEof, TimedOut, InvalidData, Other] {
+            assert!(!is_final(&io::Error::from(kind)), "{kind:?}");
+        }
+        // ERROR_ACCESS_DENIED or EACCES, and ERROR_PIPE_BUSY, as the system reports them.
+        assert!(is_final(&io::Error::from_raw_os_error(if cfg!(windows) { 5 } else { 13 })));
+        #[cfg(windows)]
+        assert!(!is_final(&io::Error::from_raw_os_error(231)));
     }
 
     #[test]

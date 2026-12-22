@@ -18,16 +18,17 @@ const CLIENT_TIMEOUT: Duration = Duration::from_secs(2);
 const ACK_TIMEOUT: Duration = Duration::from_secs(15);
 
 fn base_dir() -> io::Result<PathBuf> {
-    if cfg!(target_os = "macos") {
-        if let Some(t) = std::env::var_os("TMPDIR") {
-            return Ok(PathBuf::from(t));
-        }
-    }
-    if let Some(r) = std::env::var_os("XDG_RUNTIME_DIR") {
-        return Ok(PathBuf::from(r));
-    }
-    let home = std::env::var_os("HOME").ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no HOME"))?;
-    Ok(PathBuf::from(home).join(".cache"))
+    let var = |k: &str| std::env::var_os(k).map(PathBuf::from);
+    let tmpdir = if cfg!(target_os = "macos") { var("TMPDIR") } else { None };
+    choose_base(tmpdir, var("XDG_RUNTIME_DIR"), var("HOME"))
+        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no usable HOME"))
+}
+
+/// The first absolute path. An empty or relative one would depend on the folder each launch starts
+/// in, so two launches would not find each other.
+fn choose_base(tmpdir: Option<PathBuf>, runtime: Option<PathBuf>, home: Option<PathBuf>) -> Option<PathBuf> {
+    let absolute = |d: Option<PathBuf>| d.filter(|d| d.is_absolute());
+    absolute(tmpdir).or_else(|| absolute(runtime)).or_else(|| absolute(home).map(|h| h.join(".cache")))
 }
 
 /// The private directory, checked rather than trusted: not a link, ours, and closed to others.
@@ -105,4 +106,24 @@ pub fn path_from_bytes(b: &[u8]) -> io::Result<PathBuf> {
 
 pub fn is_remote_path(_p: &Path) -> bool {
     false
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_base_directory_is_the_first_absolute_one() {
+        let choose = |t: Option<&str>, r: Option<&str>, h: Option<&str>| {
+            choose_base(t.map(PathBuf::from), r.map(PathBuf::from), h.map(PathBuf::from))
+        };
+        let path = |p: &str| Some(PathBuf::from(p));
+        assert_eq!(choose(Some("/t"), Some("/r"), Some("/h")), path("/t"));
+        assert_eq!(choose(None, Some("/r"), Some("/h")), path("/r"));
+        assert_eq!(choose(Some(""), Some("/r"), Some("/h")), path("/r"));
+        assert_eq!(choose(Some("tmp"), Some("run"), Some("/h")), path("/h/.cache"));
+        assert_eq!(choose(None, Some(""), Some("/h")), path("/h/.cache"));
+        assert_eq!(choose(None, None, Some("")), None);
+        assert_eq!(choose(None, None, None), None);
+    }
 }

@@ -74,9 +74,13 @@ untrusted:
   search for a document fails with a panic, only that tab fails and shows
   "This file could not be shown. Other tabs are not affected."
 - **Single-instance channel.** Later launches pass their file paths to the
-  running app through a channel private to your user account (a named pipe
-  with an owner-only descriptor on Windows, a socket with mode 0600 in a
-  private directory elsewhere). It only carries paths to open.
+  running app through a channel meant for your user account only. On Windows
+  it is a named pipe that only your account may open and that refuses other
+  computers. Its name can be guessed, so before sending anything a launch
+  checks that the pipe belongs to your account, and opens the file in its own
+  window if it doesn't. Elsewhere it is a socket with mode 0600 in a directory
+  only you can enter. An administrator of the computer can always get around
+  this. The channel only carries paths to open.
 - **No test switches.** The environment switches used for testing exist only
   in builds made with the non-default `dev-harness` feature, not in releases.
 
