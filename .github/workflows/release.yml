@@ -71,7 +71,10 @@ jobs:
       - name: Set path remapping
         run: |
           if [ "$RUNNER_OS" = Windows ]; then home=$USERPROFILE; else home=$HOME; fi
-          echo "RUSTFLAGS=--remap-path-prefix=$home/.cargo=/cargo --remap-path-prefix=$home/.rustup=/rustup --remap-path-prefix=$GITHUB_WORKSPACE=/src" >> "$GITHUB_ENV"
+          flags="--remap-path-prefix=$home/.cargo=/cargo --remap-path-prefix=$home/.rustup=/rustup --remap-path-prefix=$GITHUB_WORKSPACE=/src"
+          # Links the C runtime in, so the app starts on a PC without the Visual C++ runtime.
+          if [ "$RUNNER_OS" = Windows ]; then flags="$flags -C target-feature=+crt-static"; fi
+          echo "RUSTFLAGS=$flags" >> "$GITHUB_ENV"
 
       - name: Build (Windows)
         if: matrix.name == 'windows'
@@ -131,15 +134,39 @@ jobs:
       id-token: write     # sign the build provenance
       attestations: write
     steps:
+      # By name and into separate folders, so no other job in this run can add or replace a file.
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
-          path: dist
-          merge-multiple: true
+          name: windows
+          path: built/windows
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: linux
+          path: built/linux
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: macos
+          path: built/macos
+
+      - name: Check file names
+        run: |
+          v="${GITHUB_REF_NAME#v}"
+          mkdir dist
+          take() {   # the folder must hold this one file and nothing else
+            if [ "$(ls -A "built/$1")" != "$2" ] || [ ! -f "built/$1/$2" ]; then
+              echo "::error::the $1 artefact should hold only $2"
+              ls -lA "built/$1"
+              exit 1
+            fi
+            mv "built/$1/$2" dist/
+          }
+          take windows "md-viewer-$v-windows-amd64.exe"
+          take linux "md-viewer-$v-linux-amd64.tar.gz"
+          take macos "md-viewer-$v-macos-universal.zip"
 
       - name: Checksums
         run: |
           cd dist
-          test "$(ls | wc -l)" -eq 3   # Windows, Linux and macOS, nothing else
           sha256sum * > SHA256SUMS.txt
           cat SHA256SUMS.txt
 
@@ -149,13 +176,24 @@ jobs:
         with:
           subject-path: dist/md-viewer-*
 
+      # Published files are never replaced. The release stays a draft until every file is attached,
+      # as nothing can be added once an immutable release is published.
       - name: Publish release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          if gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            gh release upload "$GITHUB_REF_NAME" dist/* --clobber --repo "$GITHUB_REPOSITORY"
-          else
-            gh release create "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" \
-              --title "MD Viewer $GITHUB_REF_NAME" --generate-notes
+          # "true <id>" for a draft and "false <id>" for a published release of this tag. The list is
+          # used because a failed lookup stops the step here, and isn't mistaken for "no release".
+          found=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
+            --jq '.[] | select(.tag_name == env.GITHUB_REF_NAME) | "\(.draft) \(.id)"')
+          if grep -q '^false ' <<< "$found"; then
+            echo "::error::$GITHUB_REF_NAME is already published and its files are not replaced; release a new version instead"
+            exit 1
           fi
+          # Drafts left by an earlier failed run. This deletes the release only, never the tag.
+          while read -r _ id; do
+            if [ -n "$id" ]; then gh api --method DELETE "repos/$GITHUB_REPOSITORY/releases/$id"; fi
+          done <<< "$found"
+          gh release create "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" --draft --verify-tag \
+            --title "MD Viewer $GITHUB_REF_NAME" --generate-notes
+          gh release edit "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --draft=false

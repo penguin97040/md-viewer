@@ -1,8 +1,8 @@
 //! Opt-in start-up timing log, with the `dev-harness` feature only.
 //!
 //! If `MDV_TIMING` names a file, each milestone is appended to it as one line with the wall-clock
-//! time (`epoch_ms`, to line up with the shader lines written by the vendored renderer) and, on
-//! Windows, the milliseconds since the process was created. Nothing happens when it is unset.
+//! time (`epoch_ms`) and, on Windows, the milliseconds since the process was created. Nothing
+//! happens when it is unset.
 
 use std::io::Write;
 

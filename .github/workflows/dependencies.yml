@@ -72,4 +72,5 @@ jobs:
       - name: cargo audit
         run: ~/.cargo-tools/bin/cargo-audit audit --deny warnings
       - name: cargo deny
+        if: ${{ !cancelled() }}   # still reports when cargo audit fails
         run: ~/.cargo-tools/bin/cargo-deny --locked check

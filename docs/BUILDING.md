@@ -56,20 +56,34 @@ env -u WAYLAND_DISPLAY DISPLAY=:201 VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp
 The release workflow builds on a Windows runner for `x86_64-pc-windows-msvc` with
 `--features precompiled-shaders`. `build.rs` in `vendor/gpui-pre-windows` then compiles the HLSL
 shaders with `fxc.exe` from the Windows SDK and links the bytecode into the executable. The app
-never compiles shaders when it starts and writes nothing under `%LOCALAPPDATA%`.
+never compiles shaders when it starts and stores none on disk. All it keeps under `%LOCALAPPDATA%`
+is an empty lock file, `md-viewer-1\<user>-<session>.lock`, which decides which process receives the
+files of later launches.
 
-Two guards stop a release shipping the other way:
+Two flags control which DLLs the executable loads:
+
+- `/DEPENDENTLOADFLAG:0x800`, set by `crates/app/build.rs` for every MSVC build, makes Windows look
+  for the imported DLLs in System32 only. Otherwise one planted beside the executable, in Downloads
+  for example, could be loaded.
+- `-C target-feature=+crt-static`, set in `RUSTFLAGS` by the workflow, links the C runtime in, so the
+  app starts on a PC without the Visual C++ runtime.
+
+Two guards stop a release shipping any other way:
 
 - `MDV_REQUIRE_PRECOMPILED_SHADERS=1` (set by the workflow) makes the build fail if the feature is
   off.
-- `scripts/check-release-binary.sh windows <exe>` runs after the build and fails unless the file
-  holds the 18 compiled shaders (`DXBC` blobs) and has no reference to `D3DCompile`,
-  `d3dcompiler_47` or `shader-cache`. The same script fails on build-machine paths.
+- `scripts/check-release-binary.sh windows <exe> [report]` runs after the build and fails unless the
+  file holds the compiled shaders (`DXBC` blobs) and has no reference to `D3DCompile`,
+  `d3dcompiler_47` or `shader-cache`. Of the 18 shaders two compile to the same bytes, so it expects
+  the number of distinct blobs that the build wrote to the file named by `MDV_SHADER_REPORT`, or 17
+  without that report. It also fails on build-machine paths, and, through
+  `scripts/check-pe-loading.py` (Python 3), if either DLL flag above is missing.
 
 To make the same build by hand on Windows (Visual Studio Build Tools and the Windows SDK, which
 provides `fxc.exe`; `GPUI_FXC_PATH` points at it if it isn't found automatically):
 
 ```sh
+export RUSTFLAGS="-C target-feature=+crt-static"   # add the path remapping below for publishing
 cargo build --release --target x86_64-pc-windows-msvc -p md-viewer --features precompiled-shaders
 ```
 
@@ -77,9 +91,8 @@ cargo build --release --target x86_64-pc-windows-msvc -p md-viewer --features pr
 
 Needs `mingw-w64` and the Rust target (listed in `rust-toolchain.toml`). There is no Windows SDK
 or `fxc.exe` on Linux, so this build compiles the shaders when the app starts with the system
-`d3dcompiler_47.dll` and keeps compiled bytecode in `%LOCALAPPDATA%\md-viewer\shader-cache`
-(`MDV_NO_SHADER_DISK=1` turns the store off). It is for trying changes on a Windows machine. Don't
-publish it.
+`d3dcompiler_47.dll` and keeps compiled bytecode in `%LOCALAPPDATA%\md-viewer\shader-cache`. It is
+for trying changes on a Windows machine. Don't publish it.
 
 ```sh
 sudo apt-get install -y mingw-w64
@@ -97,13 +110,13 @@ copy here (0.3.11, taken from the published crate) differs in these ways:
 1. The `precompiled-shaders` feature chooses between the two ways of getting shader bytecode:
    built in with `fxc.exe` (feature on) or compiled when the app starts, shared between windows
    and stored on disk (feature off).
-2. `build.rs` honours `MDV_REQUIRE_PRECOMPILED_SHADERS` and runs `fxc.exe` only for the feature.
-3. Optional timing output for `MDV_TIMING` (a file path) used when measuring window start-up and
-   tab dragging.
+2. `build.rs` honours `MDV_REQUIRE_PRECOMPILED_SHADERS`, runs `fxc.exe` only for the feature and
+   writes the distinct blob count to `MDV_SHADER_REPORT`.
+3. `src/events.rs` differs trivially, with no change in behaviour.
 
-Not verified without Windows: that the `fxc.exe` path builds and runs (the binding-generation code
-is upstream's, unchanged, and the Rust side was compile-checked here with stand-in bytecode), and
-that the msvc build behaves like the gnu one that has been tried on Windows.
+The `fxc.exe` path can't be built on Linux; the release workflow builds and checks it. The copy also
+carries upstream's `gpu_specs()`, which loads the graphics vendor's library by bare name (through
+`with_dll_library` in `src/util.rs`), so it must stay uncalled.
 
 ## macOS
 
@@ -149,9 +162,11 @@ bash scripts/check-release-binary.sh other target/x86_64-unknown-linux-gnu/relea
 2. Tag `vX.Y.Z` and push the tag. `scripts/check-version.sh` stops the build if the tag and the
    files disagree.
 3. `.github/workflows/release.yml` runs the dependency checks, then builds Windows (x86-64),
-   macOS (universal, zipped `.app`) and Linux (x86-64, `.tar.gz`), runs the binary checks and
-   attaches the files, `SHA256SUMS.txt` and build attestations to the release. Only the last job
-   has write permission.
+   macOS (universal, zipped `.app`) and Linux (x86-64, `.tar.gz`), and runs the binary checks. The
+   last job, the only one with write permission, attests the files, attaches them and
+   `SHA256SUMS.txt` to a draft release, and then publishes it. It never replaces a published
+   release: if one exists for the tag, it fails. A draft left by a failed run is deleted and made
+   again.
 
 ## Dependency policy
 

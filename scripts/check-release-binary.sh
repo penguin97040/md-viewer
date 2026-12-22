@@ -7,7 +7,9 @@
 # Both kinds: no build-machine paths compiled into the file (see docs/BUILDING.md).
 # Windows also: the Direct3D shaders were precompiled. A build that compiles them when the app
 # starts imports D3DCompile and keeps a "shader-cache" folder; a precompiled build holds 9 shader
-# pairs as DXBC blobs (the build fails if any is empty or not DXBC) and has neither. Exits non-zero on the first failure.
+# pairs as DXBC blobs (the build fails if any is empty or not DXBC) and has neither. And the DLLs it
+# imports come from System32 only, with the C runtime linked in (check-pe-loading.py; needs Python 3).
+# Exits non-zero if any check fails.
 set -euo pipefail
 
 kind=${1:?usage: check-release-binary.sh windows|other FILE}
@@ -40,6 +42,16 @@ if [ "$kind" = windows ]; then
   blobs=$(count 'DXBC')
   [ "$blobs" -ge "$min_blobs" ] || bad "only $blobs DXBC shader blob(s) found, expected at least $min_blobs distinct ones"
   [ "$fail" -eq 0 ] && echo "shaders: $blobs DXBC blobs, no run-time compiler reference"
+
+  # Run each candidate rather than look it up: on Windows `python3` can be a stub that only opens the Store.
+  python=
+  for p in python3 python; do
+    if "$p" -c 'import sys; sys.exit(sys.version_info < (3, 8))' >/dev/null 2>&1; then python=$p; break; fi
+  done
+  [ -n "$python" ] || { echo "Python 3.8 or later is needed for the DLL loading check" >&2; exit 2; }
+  pe_check=$(dirname "$0")/check-pe-loading.py
+  "$python" -I "$pe_check" --self-test || bad "the DLL loading check is broken"
+  "$python" -I "$pe_check" "$file" || bad "the executable would load DLLs from outside System32, or needs the Visual C++ runtime"
 fi
 
 [ "$fail" -eq 0 ] && echo "ok: $file"
