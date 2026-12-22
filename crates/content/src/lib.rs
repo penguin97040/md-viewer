@@ -20,7 +20,7 @@ mod mermaid;
 mod raster;
 pub mod svgcheck;
 
-pub use guard::{new_render_owner, set_render_owner};
+pub use guard::{new_render_owner, render_owner, set_render_owner};
 pub use raster::{boost_light_on_dark, rasterise, render_svg_image, RgbaImage, SvgImage};
 
 /// Colour scheme of a rendered asset. `Print` is the light scheme with pure-black text and no

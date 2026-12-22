@@ -86,12 +86,17 @@ pub fn set_render_owner(owner: u64) {
     OWNER.with(|o| o.set(owner));
 }
 
+/// Who this thread's renders are counted against; 0 until something says.
+pub fn render_owner() -> u64 {
+    OWNER.with(|o| o.get())
+}
+
 pub(crate) fn run<T: Send + 'static>(
     gate: &'static Gate,
     budget: Duration,
     job: impl FnOnce() -> Result<T, ContentError> + Send + 'static,
 ) -> Result<T, ContentError> {
-    let owner = OWNER.with(|o| o.get());
+    let owner = render_owner();
     if !gate.enter(owner) {
         return Err(ContentError::Busy);
     }

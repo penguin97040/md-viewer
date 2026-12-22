@@ -248,6 +248,7 @@ impl ReaderView {
         })
         .detach();
         let web_consent = Arc::new(AtomicBool::new(false));
+        let content = ContentStore::new();
         Self {
             doc: None,
             settings,
@@ -277,14 +278,14 @@ impl ReaderView {
             find: FindState::default(),
             visible: Vec::new(),
             bounds: Bounds::default(),
-            images: Arc::new(ImageStore::new(None, web_consent.clone())),
+            images: Arc::new(ImageStore::new(None, web_consent.clone()).owned_by(content.owner())),
             web_consent,
             web_dismissed: false,
             web_bar_shown: false,
             failed: false,
             retired: Vec::new(),
             images_seen: 0,
-            content: ContentStore::new(),
+            content,
             content_scale: 1.0,
             waiting: HashMap::new(),
             watching: false,
@@ -366,7 +367,7 @@ impl ReaderView {
     pub fn show(&mut self, doc: Arc<Document>) {
         self.failed = false;
         self.retired.extend(self.images.take_images());
-        self.images = Arc::new(ImageStore::new(doc.path.clone(), self.web_consent.clone()));
+        self.images = Arc::new(ImageStore::new(doc.path.clone(), self.web_consent.clone()).owned_by(self.content.owner()));
         self.images_seen = 0;
         self.layouts.clear();
         self.waiting.clear();

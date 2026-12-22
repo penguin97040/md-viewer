@@ -181,6 +181,8 @@ pub fn render_pdf(doc: &Document, opts: &PrintOptions, ctl: &mut dyn FnMut(Progr
 }
 
 fn render_inner(doc: &Document, opts: &PrintOptions, ctl: &mut dyn FnMut(Progress) -> bool) -> Result<(Vec<u8>, Report), PrintError> {
+    // Counted by itself, so that slow pictures in open documents can't stop this job's, or the reverse.
+    mdv_content::set_render_owner(mdv_content::new_render_owner());
     let geo = Geometry::new(opts.page);
     let lo = layout_options(&geo, opts);
     let mut fonts = fonts::FontSet::new();
@@ -310,6 +312,14 @@ mod tests {
             let c = c.unwrap_or(p.code_text);
             assert!(contrast(c, p.bg_code) >= 4.5, "{t:?} is {c:06x}, contrast {:.2}", contrast(c, p.bg_code));
         }
+    }
+
+    #[test]
+    fn each_job_has_its_own_allowance_of_slow_renders() {
+        pdf("one");
+        let first = mdv_content::render_owner();
+        pdf("two");
+        assert!(first != 0 && mdv_content::render_owner() != first);
     }
 
     #[test]

@@ -118,6 +118,8 @@ pub struct ImageStore {
     /// Set when the document closes, which stops its fetches.
     closed: Arc<AtomicBool>,
     fetch: Fetch,
+    /// Who this document's SVG images are counted against: the pane, as for its maths and diagrams.
+    owner: u64,
 }
 
 impl Drop for ImageStore {
@@ -150,6 +152,13 @@ impl ImageStore {
         Self::with_fetch(document, consent, fetch)
     }
 
+    /// Counts this store's slow SVG images against `owner`. A pane makes a new store each time its
+    /// file reloads, and a new owner each time would give a document a fresh allowance per reload.
+    pub fn owned_by(mut self, owner: u64) -> Self {
+        self.owner = owner;
+        self
+    }
+
     pub fn with_fetch(document: Option<PathBuf>, consent: Arc<AtomicBool>, fetch: Fetch) -> Self {
         Self {
             document,
@@ -162,6 +171,7 @@ impl ImageStore {
             held: AtomicBool::new(false),
             closed: Arc::default(),
             fetch,
+            owner: mdv_content::new_render_owner(),
         }
     }
 
@@ -207,12 +217,15 @@ impl ImageStore {
         let decoded = self.decoded.clone();
         let fetch = self.fetch.clone();
         let closed = self.closed.clone();
+        let owner = self.owner;
         let web = id.starts_with('W');
         let mut finish = Finish { id: Some(id), entry: Entry::Failed, entries: self.entries.clone(), finished: self.finished.clone() };
         let job = Box::new(move || {
             if closed.load(Ordering::Relaxed) {
                 return;
             }
+            // The pool's threads are shared, so each job says whose it is.
+            mdv_content::set_render_owner(owner);
             let id = finish.id.as_deref().unwrap_or_default();
             if let Some(entry) = read_image(id, doc.as_deref(), &decoded, &fetch, &closed) {
                 finish.entry = entry;
@@ -490,6 +503,32 @@ mod tests {
             wait_for(&store, ImageState::Failed, &web);
             assert_eq!(store.pending(), 0, "the repaint watcher stops");
         }
+    }
+
+    #[test]
+    fn each_document_has_its_own_allowance_of_slow_svgs() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let fetch: Fetch = Arc::new(move |_, _| {
+            tx.send(mdv_content::render_owner()).unwrap();
+            None
+        });
+        let owners = || {
+            let store = ImageStore::with_fetch(None, Arc::new(AtomicBool::new(true)), fetch.clone());
+            ["a", "b"].map(|n| {
+                store.image(&ImageSource::Web(format!("https://example.com/{n}.svg")));
+                drain(&store);
+                rx.recv_timeout(Duration::from_secs(5)).unwrap()
+            })
+        };
+        let (one, other) = (owners(), owners());
+        assert_eq!(one[0], one[1], "one document's images count together");
+        assert_eq!(other[0], other[1]);
+        assert!(one[0] != 0 && one[0] != other[0], "but not with another's");
+        // A reload makes a new store, which has to keep counting against the same pane.
+        let reloaded = ImageStore::with_fetch(None, Arc::new(AtomicBool::new(true)), fetch.clone()).owned_by(one[0]);
+        reloaded.image(&ImageSource::Web("https://example.com/c.svg".into()));
+        drain(&reloaded);
+        assert_eq!(rx.recv_timeout(Duration::from_secs(5)).unwrap(), one[0]);
     }
 
     #[test]

@@ -5,7 +5,7 @@ use std::cell::RefCell;
 use std::collections::hash_map::DefaultHasher;
 use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use mdv_content::{render_math, render_mermaid, ContentTheme, DiagramOptions, MathOptions, RenderedAsset};
@@ -17,6 +17,9 @@ const MAX_IMAGE_BYTES: u64 = 25 << 20;
 const MAX_IMAGE_SIDE: u32 = 16_384;
 /// Decoded size of one image, as on screen. A small PNG can claim 16,384 x 16,384 pixels, which is 1 GB.
 const MAX_DECODED_BYTES: u64 = 400 << 20;
+/// Image files held for one job. Half of what decoded images may take on screen, because the PDF is
+/// built in memory beside them. Past this, images fail as unreadable ones do.
+const MAX_HELD_BYTES: usize = 512 << 20;
 /// Rendered SVG text kept before older entries are dropped and redrawn on demand.
 const SVG_BUDGET: usize = 192 << 20;
 /// Body text colour in print, `--text` in the print block of style.css.
@@ -45,6 +48,7 @@ pub enum Item {
 pub struct Store {
     pub items: HashMap<u64, Item>,
     svg_bytes: usize,
+    raster_bytes: usize,
     pub failed_math: usize,
     pub failed_diagrams: usize,
     pub failed_images: usize,
@@ -76,6 +80,11 @@ impl Store {
         Some(arc)
     }
 
+    /// Whether an image can be held without passing the limit for the whole job.
+    fn fits(&self, bytes: &[u8]) -> bool {
+        self.raster_bytes + bytes.len() <= MAX_HELD_BYTES
+    }
+
     fn hold(&mut self, key: u64, asset: Arc<RenderedAsset>) {
         if self.svg_bytes > SVG_BUDGET {
             for it in self.items.values_mut() {
@@ -90,6 +99,19 @@ impl Store {
             *svg = Some(asset);
         }
     }
+}
+
+type Raster = (Vec<u8>, RasterKind, f32, f32);
+
+/// Where an image comes from. Two addresses for one file, such as `a.png?1` and `a.png?2`, are the
+/// same origin, so that the file is held once.
+#[derive(Hash)]
+enum Origin<'a> {
+    Web(&'a str),
+    File(PathBuf),
+    /// A local address that may not be read.
+    Refused(&'a str),
+    Data(&'a str),
 }
 
 fn math_opts(size: f32) -> MathOptions {
@@ -162,33 +184,35 @@ impl Assets for PrintAssets<'_> {
     }
 
     fn image(&self, source: &ImageSource) -> ImageState {
-        let id = match source {
+        let origin = match source {
             // Printing fetches nothing. A web image the reader agreed to load and that has arrived
             // is printed; any other is held, as it is on screen.
-            ImageSource::Web(u) if self.web_images && mdv_webimage::cached(u).is_some() => format!("W{u}"),
+            ImageSource::Web(u) if self.web_images && mdv_webimage::cached(u).is_some() => Origin::Web(u),
             ImageSource::Web(_) => {
                 // Counted once per distinct address by the caller's totals.
                 self.store.borrow_mut().held_web_images += 1;
                 return ImageState::Failed;
             }
-            ImageSource::Local(p) => format!("L{p}"),
-            ImageSource::Data(d) => format!("D{d}"),
+            // The same check as on screen comes before anything touches the file system.
+            ImageSource::Local(p) => self.document.and_then(|doc| paths::resolve(doc, p).ok()).map_or(Origin::Refused(p), Origin::File),
+            ImageSource::Data(d) => Origin::Data(d),
         };
-        let key = key_of(&id);
+        let key = key_of(&origin);
         if let Some(it) = self.store.borrow().items.get(&key) {
             return match it {
                 Item::Raster { w, h, .. } => ImageState::Ready { width: *w, height: *h, key },
                 _ => ImageState::Failed,
             };
         }
-        let loaded = load_image(&id, self.document);
+        let loaded = load_image(&origin);
         let mut s = self.store.borrow_mut();
         match loaded {
-            Some((bytes, kind, w, h)) => {
+            Some((bytes, kind, w, h)) if s.fits(&bytes) => {
+                s.raster_bytes += bytes.len();
                 s.items.insert(key, Item::Raster { bytes: Arc::new(bytes), kind, w, h });
                 ImageState::Ready { width: w, height: h, key }
             }
-            None => {
+            _ => {
                 s.failed_images += 1;
                 s.items.insert(key, Item::Failed("image could not be read".into()));
                 ImageState::Failed
@@ -197,22 +221,21 @@ impl Assets for PrintAssets<'_> {
     }
 }
 
-fn load_image(id: &str, doc: Option<&Path>) -> Option<(Vec<u8>, RasterKind, f32, f32)> {
-    let bytes = if let Some(url) = id.strip_prefix('W') {
-        mdv_webimage::cached(url)?.data.clone()
-    } else if let Some(href) = id.strip_prefix('L') {
-        // The same check as on screen comes before anything touches the file system.
-        let path = paths::resolve(doc?, href).ok()?;
-        if !paths::is_image_path(&path) {
-            return None;
+fn load_image(origin: &Origin) -> Option<Raster> {
+    let bytes = match origin {
+        Origin::Web(url) => mdv_webimage::cached(url)?.data.clone(),
+        Origin::File(path) => {
+            if !paths::is_image_path(path) {
+                return None;
+            }
+            let meta = std::fs::metadata(path).ok()?;
+            if !meta.is_file() || meta.len() > MAX_IMAGE_BYTES {
+                return None;
+            }
+            std::fs::read(path).ok()?
         }
-        let meta = std::fs::metadata(&path).ok()?;
-        if !meta.is_file() || meta.len() > MAX_IMAGE_BYTES {
-            return None;
-        }
-        std::fs::read(&path).ok()?
-    } else {
-        base64(id.strip_prefix('D')?.split_once(',')?.1)?
+        Origin::Refused(_) => return None,
+        Origin::Data(d) => base64(d.split_once(',')?.1)?,
     };
     let as_png = |img: image::DynamicImage| {
         let mut out = Vec::new();
@@ -274,4 +297,73 @@ fn base64(s: &str) -> Option<Vec<u8>> {
         }
     }
     Some(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A PNG in a folder of its own, removed afterwards.
+    struct Folder(PathBuf);
+
+    impl Folder {
+        fn new(name: &str) -> Self {
+            let dir = std::env::temp_dir().join(format!("mdv-print-{name}-{}", std::process::id()));
+            std::fs::create_dir_all(&dir).unwrap();
+            image::RgbaImage::from_pixel(3, 2, image::Rgba([1, 2, 3, 255])).save(dir.join("a.png")).unwrap();
+            Self(dir)
+        }
+    }
+
+    impl Drop for Folder {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn local(address: &str) -> ImageSource {
+        ImageSource::Local(address.into())
+    }
+
+    #[test]
+    fn one_file_is_held_once_however_its_address_is_spelt() {
+        let dir = Folder::new("spelt");
+        let doc = dir.0.join("doc.md");
+        let store = RefCell::new(Store::default());
+        let assets = PrintAssets { store: &store, document: Some(&doc), web_images: false };
+        let first = assets.image(&local("a.png"));
+        assert!(matches!(first, ImageState::Ready { width: 3.0, height: 2.0, .. }), "{first:?}");
+        for same in ["a.png?1", "a.png?2", "a.png#x", "./a.png", "b/../a.png", "%61.png"] {
+            assert_eq!(assets.image(&local(same)), first, "{same}");
+        }
+        assert_eq!(store.borrow().items.len(), 1);
+        assert_eq!(store.borrow().raster_bytes as u64, std::fs::metadata(dir.0.join("a.png")).unwrap().len());
+        assert_eq!(store.borrow().failed_images, 0);
+    }
+
+    #[test]
+    fn images_past_the_limit_for_a_job_fail_and_are_counted() {
+        let dir = Folder::new("limit");
+        std::fs::copy(dir.0.join("a.png"), dir.0.join("b.png")).unwrap();
+        let size = std::fs::metadata(dir.0.join("a.png")).unwrap().len() as usize;
+        let doc = dir.0.join("doc.md");
+        let store = RefCell::new(Store { raster_bytes: MAX_HELD_BYTES - size, ..Default::default() });
+        let assets = PrintAssets { store: &store, document: Some(&doc), web_images: false };
+        assert!(matches!(assets.image(&local("a.png")), ImageState::Ready { .. }), "exactly fits");
+        assert_eq!(assets.image(&local("b.png")), ImageState::Failed);
+        assert_eq!(assets.image(&local("b.png?again")), ImageState::Failed);
+        assert_eq!(store.borrow().failed_images, 1);
+        assert!(matches!(assets.image(&local("a.png?1")), ImageState::Ready { .. }), "what is held still prints");
+        assert_eq!(store.borrow().raster_bytes, MAX_HELD_BYTES);
+    }
+
+    #[test]
+    fn network_paths_never_reach_the_file_system() {
+        let store = RefCell::new(Store::default());
+        let assets = PrintAssets { store: &store, document: Some(Path::new("/docs/a.md")), web_images: false };
+        for p in [r"\\attacker\share\a.png", "//attacker/share/a.png", "%5C%5Cattacker%5Cshare%5Ca.png"] {
+            assert_eq!(assets.image(&local(p)), ImageState::Failed, "{p}");
+        }
+        assert_eq!(store.borrow().failed_images, 3);
+    }
 }

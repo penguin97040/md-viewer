@@ -155,6 +155,11 @@ impl ContentStore {
         Self::default()
     }
 
+    /// Who this pane's renders are counted against. Its images use the same one.
+    pub fn owner(&self) -> u64 {
+        self.inner.owner
+    }
+
     /// Count of finished renders, successes and failures alike.
     pub fn finished(&self) -> u64 {
         self.inner.finished.load(Ordering::Acquire)
