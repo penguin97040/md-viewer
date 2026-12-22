@@ -15,6 +15,7 @@ use std::time::{Duration, Instant};
 use rayon::prelude::*;
 
 use crate::fold;
+use crate::highlight::Budget;
 use crate::model::*;
 use crate::parse::{self, RefMap};
 use crate::slug::Slugger;
@@ -437,23 +438,23 @@ fn slice_part(text: &str, ci: u32, a: DocPos, b: DocPos) -> String {
 
 fn colour_chunk(c: &mut ChunkContent) {
     let text = std::mem::take(&mut c.text);
-    colour_blocks(&mut c.blocks, &text);
+    colour_blocks(&mut c.blocks, &text, &mut Budget::default());
     c.text = text;
 }
 
-fn colour_blocks(blocks: &mut [Block], text: &str) {
+fn colour_blocks(blocks: &mut [Block], text: &str, budget: &mut Budget) {
     for b in blocks {
         match b {
             Block::Code(cb) if cb.copyable => {
                 if let Some(lang) = cb.lang.as_deref() {
-                    cb.tokens = crate::highlight::highlight(lang, &text[cb.text.range()], cb.text.start);
+                    cb.tokens = crate::highlight::highlight(lang, &text[cb.text.range()], cb.text.start, budget);
                 }
             }
-            Block::Quote { blocks, .. } | Block::Aligned { blocks, .. } => colour_blocks(blocks, text),
-            Block::Details(d) => colour_blocks(&mut d.blocks, text),
-            Block::List(l) => l.items.iter_mut().for_each(|i| colour_blocks(&mut i.blocks, text)),
-            Block::DefinitionList { items, .. } => items.iter_mut().flat_map(|i| i.definitions.iter_mut()).for_each(|d| colour_blocks(d, text)),
-            Block::Footnotes { items, .. } => items.iter_mut().for_each(|i| colour_blocks(&mut i.blocks, text)),
+            Block::Quote { blocks, .. } | Block::Aligned { blocks, .. } => colour_blocks(blocks, text, budget),
+            Block::Details(d) => colour_blocks(&mut d.blocks, text, budget),
+            Block::List(l) => l.items.iter_mut().for_each(|i| colour_blocks(&mut i.blocks, text, budget)),
+            Block::DefinitionList { items, .. } => items.iter_mut().flat_map(|i| i.definitions.iter_mut()).for_each(|d| colour_blocks(d, text, budget)),
+            Block::Footnotes { items, .. } => items.iter_mut().for_each(|i| colour_blocks(&mut i.blocks, text, budget)),
             _ => {}
         }
     }

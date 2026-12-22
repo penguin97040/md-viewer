@@ -1,5 +1,6 @@
 //! Syntax highlighting with syntect, mapped onto the chroma token classes the web reader's colours
-//! are defined on. Same limits as v0.2: 256 KB per block and a 1 s budget.
+//! are defined on. Same limits as v0.2, 256 KB per block and a 1 s budget, though the budget here is for
+//! all the code in a section, and long lines are left plain.
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -11,7 +12,20 @@ use syntect::parsing::{ParseState, Scope, ScopeStack, SyntaxReference, SyntaxSet
 use crate::model::{ByteSpan, CodeToken, TokenClass as T};
 
 const MAX_BYTES: usize = 256 * 1024;
+/// The clock is only read between lines, because one can't be interrupted, and some take time in
+/// proportion to the square of their length: 127 KB took up to 54 s. At this length the worst took 0.8 s.
+const MAX_LINE_BYTES: usize = 8 * 1024;
 const BUDGET: Duration = Duration::from_secs(1);
+
+/// Time left to highlight one section of a document. The blocks in it share this, because a section
+/// can be parsed on the interface thread and hold any number of blocks that are each just quick enough.
+pub struct Budget(Duration);
+
+impl Default for Budget {
+    fn default() -> Self {
+        Self(BUDGET)
+    }
+}
 
 fn set() -> &'static SyntaxSet {
     static SET: OnceLock<SyntaxSet> = OnceLock::new();
@@ -136,13 +150,20 @@ fn class_of_stack(stack: &ScopeStack) -> Option<T> {
 }
 
 /// Tokens for one code block. `base` is the code's start in the flat text. Empty when the language
-/// is unknown, the block is too big, or highlighting runs over budget, as in the web reader.
-pub fn highlight(lang: &str, code: &str, base: u32) -> Vec<CodeToken> {
-    if lang.is_empty() || code.len() > MAX_BYTES {
+/// is unknown, the block or a line of it is too big, or highlighting runs over budget, as in the web
+/// reader.
+pub fn highlight(lang: &str, code: &str, base: u32, budget: &mut Budget) -> Vec<CodeToken> {
+    if lang.is_empty() || code.len() > MAX_BYTES || budget.0.is_zero() || code.split('\n').any(|l| l.len() > MAX_LINE_BYTES) {
         return Vec::new();
     }
+    let started = Instant::now();
+    let tokens = tokens(lang, code, base, started + budget.0);
+    budget.0 = budget.0.saturating_sub(started.elapsed());
+    tokens
+}
+
+fn tokens(lang: &str, code: &str, base: u32, deadline: Instant) -> Vec<CodeToken> {
     let Some(syn) = syntax(lang) else { return Vec::new() };
-    let deadline = Instant::now() + BUDGET;
     let s = set();
     let mut state = ParseState::new(syn);
     let mut stack = ScopeStack::new();
@@ -224,7 +245,7 @@ mod tests {
     use super::*;
 
     fn classes(lang: &str, code: &str) -> Vec<(String, T)> {
-        highlight(lang, code, 0).into_iter().map(|t| (code[t.span.range()].to_string(), t.class)).collect()
+        highlight(lang, code, 0, &mut Budget::default()).into_iter().map(|t| (code[t.span.range()].to_string(), t.class)).collect()
     }
 
     #[test]
@@ -243,14 +264,44 @@ mod tests {
 
     #[test]
     fn unknown_language_and_oversize_are_plain() {
-        assert!(highlight("nosuchlanguage", "x", 0).is_empty());
-        assert!(highlight("", "x", 0).is_empty());
-        assert!(highlight("js", &"x".repeat(MAX_BYTES + 1), 0).is_empty());
+        assert!(classes("nosuchlanguage", "x").is_empty());
+        assert!(classes("", "x").is_empty());
+        assert!(classes("js", &"x\n".repeat(MAX_BYTES / 2 + 1)).is_empty());
+    }
+
+    #[test]
+    fn a_line_too_long_to_time_is_plain() {
+        let list = |n: usize| format!("[{}1]", "1,".repeat(n));
+        assert!(!classes("json", &list(MAX_LINE_BYTES / 2 - 2)).is_empty(), "a long line of data keeps its colours");
+        assert!(classes("json", &list(MAX_LINE_BYTES / 2)).is_empty());
+        // Each of these ran for 10 to 54 seconds.
+        let t = Instant::now();
+        for (lang, part) in [("erlang", "0"), ("r", "a.b"), ("bash", "\"\\"), ("cpp", "a(")] {
+            assert!(classes(lang, &format!("x\n{}\ny", part.repeat((127 << 10) / part.len()))).is_empty(), "{lang}");
+        }
+        assert!(t.elapsed() < BUDGET);
+    }
+
+    #[test]
+    fn blocks_share_the_budget_of_their_section() {
+        let mut budget = Budget::default();
+        assert!(!highlight("js", "const a = 1;", 0, &mut budget).is_empty());
+        assert!(budget.0 < BUDGET, "time taken comes off");
+        budget.0 = Duration::ZERO;
+        assert!(highlight("js", "const a = 1;", 0, &mut budget).is_empty(), "nothing left for the next");
+        // Eighteen blocks that each took a third of a second: six seconds for one small section.
+        let section = format!("```cs\n{}\n```\n\n", "a".repeat(900)).repeat(18);
+        let (coloured, blocks) = {
+            let c = crate::parse::parse_section(&section, 0, 0, &Default::default(), &[], true);
+            let coloured = c.blocks.iter().filter(|b| matches!(b, crate::model::Block::Code(c) if !c.tokens.is_empty())).count();
+            (coloured, c.blocks.len())
+        };
+        assert!(blocks == 18 && coloured < blocks, "{coloured} of {blocks}");
     }
 
     #[test]
     fn offsets_include_the_base() {
-        let t = highlight("js", "'x'", 10);
+        let t = highlight("js", "'x'", 10, &mut Budget::default());
         assert_eq!(t[0].span, ByteSpan::new(10, 13));
     }
 }

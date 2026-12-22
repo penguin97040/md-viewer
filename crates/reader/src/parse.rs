@@ -231,6 +231,7 @@ struct Builder<'a, 's> {
     index: u32,
     ids: Ids<'a>,
     colours: bool,
+    highlighting: highlight::Budget,
     next_id: usize,
     text: String,
     no_find: Vec<ByteSpan>,
@@ -276,6 +277,7 @@ impl<'a, 's> Builder<'a, 's> {
             index,
             ids,
             colours,
+            highlighting: highlight::Budget::default(),
             next_id: 0,
             text: String::with_capacity(src.len()),
             no_find: Vec::new(),
@@ -1071,7 +1073,7 @@ impl<'a, 's> Builder<'a, 's> {
         } else {
             let t = self.mark();
             let text = self.push_raw(body);
-            let tokens = if self.colours { highlight::highlight(lang.as_deref().unwrap_or(""), body, text.start) } else { Vec::new() };
+            let tokens = if self.colours { highlight::highlight(lang.as_deref().unwrap_or(""), body, text.start, &mut self.highlighting) } else { Vec::new() };
             let span = self.span_from(start, t, end);
             self.add_block(Block::Code(CodeBlock { lang, text, tokens, copyable: true, span }));
         }
