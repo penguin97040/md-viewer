@@ -666,7 +666,6 @@ impl Layouter<'_> {
         }
         self.flush();
         let mut hc = ctx;
-        hc.family = Family::Sans;
         hc.bold = true;
         hc.size = size;
         hc.lh = 1.3;
@@ -2378,6 +2377,33 @@ mod tests {
         let b = boxes(&l);
         let gap = b[1].rect.y - b[0].rect.bottom();
         assert!((gap - 46.4).abs() < 0.01, "{gap}");
+    }
+
+    /// Records the font each run of text is shaped in.
+    struct Seen(Vec<(String, FontSpec)>);
+    impl Shaper for Seen {
+        fn shape(&mut self, text: &str, f: FontSpec, size: f32, out: &mut Vec<RawGlyph>) -> f32 {
+            self.0.push((text.to_string(), f));
+            Fake.shape(text, f, size, out)
+        }
+        fn metrics(&mut self, f: FontSpec, size: f32) -> (f32, f32) {
+            Fake.metrics(f, size)
+        }
+    }
+
+    #[test]
+    fn headings_follow_the_chosen_font() {
+        for (serif, family) in [(false, Family::Sans), (true, Family::Serif)] {
+            let w = parse_whole("# Title\n\nbody\n", 1 << 30, false);
+            let c = w.chunks.into_iter().next().unwrap();
+            let mut seen = Seen(Vec::new());
+            layout_chunk(&c, &Options { serif, ..OPTS }, &ChunkState::default(), true, true, &mut seen, &NoAssets);
+            let heading: Vec<_> = seen.0.iter().filter(|(t, _)| t.contains("Title")).collect();
+            assert!(!heading.is_empty());
+            for (_, f) in heading {
+                assert_eq!(*f, FontSpec { family, bold: true, italic: false });
+            }
+        }
     }
 
     #[test]
