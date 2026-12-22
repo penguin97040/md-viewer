@@ -52,7 +52,7 @@ krilla-svg = "=0.8.1"
 rustybuzz = "=0.20.1"
 png = "=0.17.16"
 ureq = { version = "=3.5.1", default-features = false, features = ["rustls"] }
-url = "=2.5.8"
+url = "=2.5.9"
 mdv-webimage = { path = "crates/webimage" }
 rcgen = { version = "=0.14.7", default-features = false, features = ["crypto", "ring", "pem"] }
 rustls = { version = "=0.23.46", default-features = false, features = ["ring", "std"] }

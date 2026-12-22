@@ -7,7 +7,7 @@ targets = [
 ]
 
 [advisories]
-# Seven crates are flagged as unmaintained. None has a known vulnerability, and each is pulled in
+# Eight crates are flagged as unmaintained. None has a known vulnerability, and each is pulled in
 # by a pinned dependency, so nothing here can upgrade it. Each entry says why it is accepted;
 # review the list whenever GPUI, syntect, krilla or usvg is bumped. The same ids are in
 # .cargo/audit.toml for cargo-audit.
@@ -19,6 +19,7 @@ ignore = [
     { id = "RUSTSEC-2026-0371", reason = "zbus_names, Linux only (GPUI portals, accessibility): merged into zbus 6, which GPUI has to adopt." },
     { id = "RUSTSEC-2026-0370", reason = "zvariant, Linux only, as zbus_names." },
     { id = "RUSTSEC-2026-0372", reason = "zvariant_derive, Linux only, as zbus_names." },
+    { id = "RUSTSEC-2026-0543", reason = "chrono, from GPUI (gpui-pre and its scheduler): timestamps from the system clock (scheduler and accessibility debugging), never parses document data. No release is marked fixed. Moving off it is up to GPUI." },
 ]
 
 [licenses]

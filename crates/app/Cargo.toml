@@ -14,7 +14,7 @@ dev-harness = ["mdv-reader/dev-harness"]
 precompiled-shaders = ["gpui-pre-windows/precompiled-shaders"]
 
 [dependencies]
-serde_json = "=1.0.154"
+serde_json = "=1.0.157"
 gpui.workspace = true
 anyhow.workspace = true
 dunce.workspace = true
