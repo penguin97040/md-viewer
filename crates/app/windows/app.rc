@@ -9,8 +9,8 @@
 1 ICON "../../../assets/icon.ico"
 
 1 VERSIONINFO
-FILEVERSION 1,0,0,0
-PRODUCTVERSION 1,0,0,0
+FILEVERSION 1,0,1,0
+PRODUCTVERSION 1,0,1,0
 FILEOS 0x4
 FILETYPE 0x1
 {
@@ -20,12 +20,12 @@ FILETYPE 0x1
     {
       VALUE "CompanyName", "penguin97040"
       VALUE "FileDescription", "MD Viewer"
-      VALUE "FileVersion", "1.0.0"
+      VALUE "FileVersion", "1.0.1"
       VALUE "InternalName", "md-viewer"
       VALUE "LegalCopyright", "MIT licence"
       VALUE "OriginalFilename", "md-viewer.exe"
       VALUE "ProductName", "MD Viewer"
-      VALUE "ProductVersion", "1.0.0"
+      VALUE "ProductVersion", "1.0.1"
       VALUE "Comments", "A small, fast markdown viewer"
     }
   }
