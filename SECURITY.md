@@ -62,14 +62,16 @@ untrusted:
   already exists beside the document is followed by the file system, so one
   pointing at a share would still connect.
 - **SVG images** can't reach outside their file: links and embedded images
-  resolve to nothing and DTDs are refused. Files that would expand into more
-  than a million elements or 1,024 levels are refused, and memory use is
-  bounded.
-- **Limits.** Files over 256 MB aren't opened. Syntax highlighting that runs
-  for over a second is skipped, so a crafted code block can't hang the app.
-  Decoded images are capped at 400 MB each and 1 GB in all. Diagrams and maths
-  have time limits (5 s and 2 s), and a render that overruns can't block
-  later ones.
+  resolve to nothing and DTDs are refused. Files whose references would
+  expand into more than a million elements or 1,024 levels are refused. That
+  check doesn't yet cover every way an SVG can multiply itself (see Crashes
+  below).
+- **Limits.** Files over 256 MB aren't opened. Code with a line over 8 KB
+  isn't highlighted, and highlighting stops after about a second for each
+  section of a document, so a crafted code block can't hang the app. Decoded
+  images are capped at 400 MB each and 1 GB in all, and saving as PDF holds at
+  most 512 MB of image data. Diagrams and maths have time limits (5 s and
+  2 s), and each document has its own allowance of renders that overrun.
 - **One document can't take the others down.** If layout, drawing, input or
   search for a document fails with a panic, only that tab fails and shows
   "This file could not be shown. Other tabs are not affected."
@@ -91,12 +93,18 @@ untrusted:
   app's own interface code (the window, tabs and settings, as opposed to a
   document) also closes the app. It shows a message box on Windows and a line
   on standard error elsewhere, naming only the code location; nothing is saved
-  or sent.
+  or sent. One known gap: a crafted SVG image can still unfold into enough
+  shapes to use up memory, through markers for example, or refer to itself in
+  a loop that overflows the stack. Either closes the app; nothing is read,
+  written or sent.
 - **Slow files.** Some crafted files can still take a while to open, for
   example a single paragraph of hundreds of thousands of `*` and `_` markers.
-  They slow the app down but can't do harm. A diagram render that overruns its
-  limit keeps using a CPU core until it ends, because a thread can't be
-  stopped.
+  They slow the app down but can't do harm. A large crafted file can also
+  pause the app briefly as you scroll. A diagram or SVG render that overruns
+  its limit keeps using a CPU core until it ends, because a thread can't be
+  stopped. Until its renders end, a crafted document can delay diagrams in
+  other open documents and stop their SVG images loading; reloading a document
+  brings its images back.
 - **Fonts.** Maths drawing and PDF output may read a font file already on your
   computer for characters outside the built-in fonts. Nothing in a document
   chooses which file is read.
