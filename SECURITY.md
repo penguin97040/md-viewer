@@ -106,7 +106,8 @@ untrusted:
   on standard error elsewhere, naming only the code location; nothing is saved
   or sent. A crafted SVG image can still crash the helper that draws it, which
   your system may record as a crash of MD Viewer although the app carries on.
-  The helper asks Windows not to show a dialog for that.
+  The helper asks Windows not to show a dialog for that, and other systems
+  not to keep a memory dump.
 - **Slow files.** Some crafted files can still take a while to open, for
   example a single paragraph of hundreds of thousands of `*` and `_` markers.
   They slow the app down but can't do harm. A large crafted file can also

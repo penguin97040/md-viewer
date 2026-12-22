@@ -68,7 +68,7 @@ they say to each other and `alloc.rs` the memory limit.
   also ends when its standard input closes, as it does however the app ends, or by itself after
   8 seconds on one picture.
 - Documents take turns (`turns.rs`), both for helpers and for the reader's image threads.
-- A helper turns off Windows' crash dialogs for itself, and never installs the app's own crash message.
+- A helper turns off Windows' crash dialogs and, elsewhere, memory dumps for itself, and never installs the app's own crash message.
 - On Linux the helper is started from `/proc/self/exe`, so it's the same program even after an update
   has replaced the file. Elsewhere it's whatever is at the app's path. If that can't be a helper,
   SVG images aren't shown until the app is restarted.
