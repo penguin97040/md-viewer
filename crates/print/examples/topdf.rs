@@ -7,6 +7,7 @@ fn main() {
         eprintln!("usage: topdf IN.md OUT.pdf [serif] [letter] [cancel-at-pct N]");
         std::process::exit(2);
     }
+    mdv_content::pool::draw_unprotected_for_tests();
     let t = Instant::now();
     let doc = match mdv_reader::doc::Document::load(std::path::Path::new(&a[1])) {
         Ok(d) => d,

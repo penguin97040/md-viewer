@@ -46,6 +46,28 @@ impl DesktopRect {
     }
 }
 
+/// Asks the system not to show a dialog or keep a memory dump if this process crashes, or (on Windows)
+/// if a file or disk it needs is missing. For a process whose crashes are expected and handled by
+/// another. A dump would be as large as the memory a hostile file made it use.
+pub fn no_crash_dialogs() {
+    #[cfg(windows)]
+    // SAFETY: it takes flags by value and only sets this process's error mode.
+    unsafe {
+        use windows::Win32::System::Diagnostics::Debug::{SetErrorMode, SEM_FAILCRITICALERRORS, SEM_NOGPFAULTERRORBOX, SEM_NOOPENFILEERRORBOX};
+        SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX | SEM_NOOPENFILEERRORBOX);
+    }
+    #[cfg(unix)]
+    // SAFETY: both calls take plain values, read the struct only for the call, and change limits of
+    // this process alone. Failure leaves things as they were, which is no worse than not asking.
+    unsafe {
+        let none = libc::rlimit { rlim_cur: 0, rlim_max: 0 };
+        libc::setrlimit(libc::RLIMIT_CORE, &none);
+        // Crash collectors that are piped the dump ignore the size limit but not this.
+        #[cfg(target_os = "linux")]
+        libc::prctl(libc::PR_SET_DUMPABLE, 0);
+    }
+}
+
 /// Tells the reader the app has hit a fatal error and has to close. Called from a panic hook, so it
 /// allocates little and blocks until dismissed. Elsewhere than Windows the report on standard error
 /// is what there is: a GUI toolkit can't safely be used here.

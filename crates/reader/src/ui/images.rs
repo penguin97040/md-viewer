@@ -3,12 +3,13 @@
 //! through `mdv_webimage`, which refuses anything but public addresses. Until the reader agrees, a
 //! web image is only noted here, so that the bar can ask; nothing is contacted.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
 
 use gpui::RenderImage;
+use mdv_content::turns::Turns;
 
 use crate::layout::{Assets, ImageState};
 use crate::locked;
@@ -36,7 +37,8 @@ fn reserve(total: &AtomicU64, need: u64, budget: u64) -> bool {
 
 type Job = Box<dyn FnOnce() + Send>;
 
-/// Runs jobs on at most `max` threads, which exist only while there is work. A job that panics
+/// Runs jobs on at most `max` threads, which exist only while there is work. Documents take turns, so
+/// one full of slow pictures doesn't hold up another's. A job that panics
 /// takes only itself: see `Finish`, which still marks its image as failed.
 struct Pool {
     max: usize,
@@ -45,7 +47,7 @@ struct Pool {
 
 #[derive(Default)]
 struct PoolState {
-    queue: VecDeque<Job>,
+    queue: Turns<Job>,
     running: usize,
 }
 
@@ -54,9 +56,9 @@ impl Pool {
         Self { max, state: Mutex::default() }
     }
 
-    fn submit(self: &Arc<Self>, job: Job) {
+    fn submit(self: &Arc<Self>, owner: u64, job: Job) {
         let mut s = locked(&self.state);
-        s.queue.push_back(job);
+        s.queue.push(owner, job);
         if s.running >= self.max {
             return;
         }
@@ -78,7 +80,7 @@ impl Pool {
     fn work(&self) {
         loop {
             let mut s = locked(&self.state);
-            let Some(job) = s.queue.pop_front() else {
+            let Some(job) = s.queue.pop() else {
                 s.running -= 1;
                 return;
             };
@@ -231,7 +233,7 @@ impl ImageStore {
                 finish.entry = entry;
             }
         });
-        if web { &*WEB_POOL } else { &*LOCAL_POOL }.submit(job);
+        if web { &*WEB_POOL } else { &*LOCAL_POOL }.submit(owner, job);
     }
 }
 
@@ -575,6 +577,7 @@ mod tests {
 
     #[test]
     fn svg_images_draw_at_their_own_size_and_links_go_nowhere() {
+        mdv_content::pool::draw_unprotected_for_tests();
         let dir = std::env::temp_dir();
         let secret = dir.join(format!("mdv-svg-{}.png", std::process::id()));
         std::fs::write(&secret, png()).unwrap();
@@ -587,12 +590,29 @@ mod tests {
     }
 
     #[test]
+    fn documents_take_turns_in_the_pool() {
+        let pool = Arc::new(Pool::new(1));
+        let (go, wait) = std::sync::mpsc::channel::<()>();
+        let (tx, rx) = std::sync::mpsc::channel();
+        // Holds the only thread until everything is in the queue.
+        pool.submit(1, Box::new(move || wait.recv().unwrap()));
+        for (owner, name) in [(1, "a"), (1, "b"), (1, "c"), (2, "d")] {
+            let tx = tx.clone();
+            pool.submit(owner, Box::new(move || tx.send(name).unwrap()));
+        }
+        go.send(()).unwrap();
+        let order: Vec<_> = (0..4).map(|_| rx.recv_timeout(Duration::from_secs(10)).unwrap()).collect();
+        // Which of the first two comes first depends on whether the pool had begun on the job that waits.
+        assert!(order.iter().position(|n| *n == "d").unwrap() <= 1, "{order:?}");
+    }
+
+    #[test]
     fn the_pool_stays_within_its_limit_and_survives_a_panic() {
         let pool = Arc::new(Pool::new(3));
         let (running, peak, done) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
         for i in 0..40 {
             let (running, peak, done) = (running.clone(), peak.clone(), done.clone());
-            pool.submit(Box::new(move || {
+            pool.submit(i % 3, Box::new(move || {
                 let now = running.fetch_add(1, Ordering::SeqCst) + 1;
                 peak.fetch_max(now, Ordering::SeqCst);
                 std::thread::sleep(Duration::from_millis(2));

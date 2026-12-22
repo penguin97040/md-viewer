@@ -3389,6 +3389,7 @@ dependencies = [
 name = "mdv-content"
 version = "0.0.0"
 dependencies = [
+ "mdv-platform",
  "mdv-theme",
  "merman",
  "merman-export",

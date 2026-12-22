@@ -1,6 +1,8 @@
 [workspace]
 resolver = "2"
 members = ["crates/theme", "crates/app", "crates/reader", "crates/content", "crates/platform", "crates/print", "crates/webimage"]
+# What cargo works on without -p or --workspace: the app, not the test program in crates/content.
+default-members = ["crates/app"]
 
 [workspace.package]
 edition = "2021"
@@ -36,7 +38,7 @@ async-channel = "=2.5.0"
 notify = { version = "=8.2.0", default-features = false, features = ["macos_fsevent"] }
 libc = "=0.2.191"
 x11rb = { version = "=0.13.2", default-features = false, features = ["randr"] }
-windows = { version = "=0.62.2", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_Security", "Win32_Security_Authorization", "Win32_Storage_FileSystem", "Win32_System_IO", "Win32_System_Pipes", "Win32_System_RemoteDesktop", "Win32_UI_HiDpi", "Win32_UI_WindowsAndMessaging"] }
+windows = { version = "=0.62.2", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_Security", "Win32_Security_Authorization", "Win32_Storage_FileSystem", "Win32_System_Diagnostics_Debug", "Win32_System_IO", "Win32_System_Pipes", "Win32_System_RemoteDesktop", "Win32_UI_HiDpi", "Win32_UI_WindowsAndMessaging"] }
 ratex-types = "=0.1.15"
 ratex-parser = "=0.1.15"
 ratex-layout = "=0.1.15"
